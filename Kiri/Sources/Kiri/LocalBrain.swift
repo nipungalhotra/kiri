@@ -38,7 +38,9 @@ enum LocalBrain {
         let words = ["code", "bug", "test", "fix", "function", "file", "folder", "project", "repo", "commit", "error", "build",
                      "screen", "this page", "website", "search", "look up", "latest", "news", "weather", "remind", "email", "mail",
                      "calendar", "meeting", "write a", "refactor", "explain this", "pull request", " pr", "branch", "install", "run ",
-                     "wallpaper", "organi", "download", "focus", "plan my", "brief"]
+                     "wallpaper", "organi", "download", "focus", "plan my", "brief", "turn on", "turn off", "switch", "setting", "wifi",
+                     "wi-fi", "bluetooth", "brightness", "dark mode", "quit", "close", "tab", "window", "message", "send", "trash",
+                     "rename", "move", "zip", "safari", "chrome", "finder", "how many", "how much space", "disk", "storage"]
         return words.contains { t.contains($0) } || t.contains(".") && t.range(of: #"\.\w{1,5}\b"#, options: .regularExpression) != nil
     }
 
@@ -49,7 +51,8 @@ enum LocalBrain {
     "volume up", "volume down", "volume <0-100>", "mute", "unmute", "minimise this", "minimise <app name>", \
     "full screen", "move this to the left", "move this to the right", "maximise", "hide everything else", \
     "play", "pause", "next song", "previous song", "timer <number> minutes", "timer <number> seconds", \
-    "what time is it", "what's the date", "battery", "open <app name>".
+    "what time is it", "what's the date", "battery", "open <app name>", "dark mode on", "dark mode off", \
+    "lock my screen", "turn on wifi", "turn off wifi", "quit <app name>", "empty the trash".
     2. If it is small talk or a simple general-knowledge question you can answer well in one or two short spoken \
     sentences without looking at files, the screen, the internet, the calendar or anything recent, reply \
     {"answer": "<your answer: friendly, confident, a little dry humour, max 2 sentences, no markdown>"}.

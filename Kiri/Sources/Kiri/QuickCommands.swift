@@ -5,6 +5,7 @@ import ApplicationServices
 ///   "volume up" · "set volume to 30" · "mute" · "minimise this" · "minimise the Safari window"
 ///   "full screen" · "move this to the left" · "pause" · "next song" · "set a timer for 5 minutes"
 ///   "what time is it" · "what's the date" · "battery" · "open Notes"
+///   "dark mode on" · "lock my screen" · "turn off wifi" · "quit Safari" · "empty the trash" · "put my Mac to sleep"
 enum QuickCommand: Equatable {
     enum Media: String { case play, pause, toggle, next, previous }
     enum Side: String { case left, right, center, maximize }
@@ -15,6 +16,7 @@ enum QuickCommand: Equatable {
     case time, date, battery
     case openApp(String)
     case joinMeeting
+    case darkMode(Bool?), lockScreen, wifi(Bool), quit(String), emptyTrash, sleepMac
 
     /// "please can you minimise this for me" → "minimise this"
     static func normalize(_ text: String) -> String {
@@ -69,6 +71,18 @@ enum QuickCommand: Equatable {
         if m(#"(?:what time is it|what's the time|what is the time|time|tell me the time|current time)"#) != nil { return .time }
         if m(#"(?:what's the date|what is the date|what day is it|what's today's date|today's date|date|what's today)"#) != nil { return .date }
         if m(#"(?:battery|how much battery|how much battery (?:do i have|is left)|what's my battery|battery level|how's my battery)"#) != nil { return .battery }
+        // system settings
+        let wifi = #"(?:the )?(?:wi-?fi|wi fi|wireless)"#
+        if let g = m(#"(?:turn |switch )?(on|off) dark mode|(?:turn |switch )?dark mode (on|off)"#) { return .darkMode((g[1] + g[2]) == "on") }
+        if m(#"(?:switch to|use|enable|go) dark(?: mode)?"#) != nil { return .darkMode(true) }
+        if m(#"(?:switch to|use|enable|go) light(?: mode)?|disable dark mode"#) != nil { return .darkMode(false) }
+        if m(#"toggle dark mode|switch (?:the )?(?:appearance|theme)"#) != nil { return .darkMode(nil) }
+        if m(#"lock (?:my |the )?(?:screen|mac|computer|laptop)"#) != nil { return .lockScreen }
+        if let g = m(#"(?:turn |switch )?(on|off) "# + wifi + "|(?:turn |switch )?" + wifi + " (on|off)") { return .wifi((g[1] + g[2]) == "on") }
+        if let g = m(#"(?:quit|force quit|close) (?:the )?([a-z0-9 .+-]{2,30}?)(?: app| application)"#) ?? m(#"quit (?:the )?([a-z0-9 .+-]{2,30}?)"#),
+           !["it", "this", "everything", "all", "all apps"].contains(g[1]) { return .quit(g[1]) }
+        if m(#"empty (?:the |my )?(?:trash|bin|recycle bin)"#) != nil { return .emptyTrash }
+        if m(#"(?:put (?:my |the )?(?:mac|computer|laptop) to sleep|sleep (?:my |the )?(?:mac|computer|laptop)(?: now)?)"#) != nil { return .sleepMac }
         // open an installed app (only if one really has that name)
         if let g = m(#"(?:open|launch|start|switch to|go to) (?:the )?([a-z0-9 .+-]{2,30}?)(?: app)?"#), QuickCommands.appURL(named: g[1]) != nil {
             return .openApp(g[1])
@@ -175,6 +189,36 @@ enum QuickCommands {
             guard let link = MeetingWatcher.lastLink ?? MeetingWatcher.currentLink() else { return "I don't see a video link for a meeting right now." }
             NSWorkspace.shared.open(link)
             return "🎥 Joining your meeting"
+        case .darkMode(let on):
+            let value = on.map { $0 ? "true" : "false" } ?? "not dark mode"
+            guard let now = osascript("tell application \"System Events\" to tell appearance preferences\nset dark mode to \(value)\nreturn dark mode\nend tell") else {
+                return "I need permission to change the appearance: System Settings → Privacy & Security → Automation → Kiri → System Events."
+            }
+            return now == "true" ? "🌙 Dark mode on" : "☀️ Light mode on"
+        case .lockScreen:
+            guard osascript("tell application \"System Events\" to keystroke \"q\" using {control down, command down}") != nil else {
+                return "To lock the screen I need Accessibility: System Settings → Privacy & Security → Accessibility → Kiri."
+            }
+            return "🔒 Locked"
+        case .wifi(let on):
+            let ports = run("/usr/sbin/networksetup", ["-listallhardwareports"])
+            guard let r = ports.range(of: #"Hardware Port: (?:Wi-Fi|AirPort)\s*\nDevice: (\w+)"#, options: .regularExpression),
+                  let dev = ports[r].split(separator: " ").last.map(String.init) else { return "I couldn't find a Wi-Fi adapter on this Mac." }
+            _ = run("/usr/sbin/networksetup", ["-setairportpower", dev, on ? "on" : "off"])
+            return on ? "📶 Wi-Fi on" : "📴 Wi-Fi off"
+        case .quit(let name):
+            guard let app = runningApp(named: name) else { return "\(name.capitalized) isn't open." }
+            let shown = app.localizedName ?? name
+            return app.terminate() ? "👋 Quit \(shown) (it'll ask if anything is unsaved)" : "\(shown) didn't want to quit."
+        case .emptyTrash:
+            let n = Int(osascript("tell application \"Finder\" to count items of trash") ?? "") ?? -1
+            if n == 0 { return "🗑️ The Trash is already empty." }
+            guard Approval.ask("Empty the Trash?", n > 0 ? "\(n) item\(n == 1 ? "" : "s") will be deleted for good. This can't be undone." : "Everything in the Trash will be deleted for good. This can't be undone.",
+                               allow: "Empty Trash") else { return "Okay, I left the Trash alone." }
+            return osascript("tell application \"Finder\" to empty trash") != nil ? "🗑️ Trash emptied" : "I need permission to control Finder: System Settings → Privacy & Security → Automation → Kiri."
+        case .sleepMac:
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { _ = run("/usr/bin/pmset", ["sleepnow"]) }
+            return "😴 Good night, Mac"
         case .openApp(let name):
             guard let url = appURL(named: name) else { return "I couldn't find an app called “\(name)”." }
             let cfg = NSWorkspace.OpenConfiguration()
@@ -264,6 +308,21 @@ enum QuickCommands {
         case .next: return "⏭ Next song"
         case .previous: return "⏮ Previous song"
         }
+    }
+
+    /// Runs a program and returns what it printed.
+    @discardableResult
+    nonisolated static func run(_ exe: String, _ args: [String]) -> String {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: exe)
+        p.arguments = args
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return "" }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return String(decoding: data, as: UTF8.self)
     }
 
     /// Runs a tiny AppleScript; returns its output, or nil if it failed.

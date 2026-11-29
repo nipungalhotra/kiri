@@ -41,7 +41,18 @@ final class ClaudeRunner {
     "Downloads", "Desktop" or an absolute path (sorts loose files into subfolders by type). \
     point {x, y, label}: when a screenshot is attached and the user asks where or how to click something, \
     point at it on their screen: x and y are pixel coordinates in the screenshot image, label is 1 to 4 words. \
-    Never use shell commands for these. Kiri asks the user before anything risky, so just request the action \
+    Never use shell commands for these. \
+    mac_script {lang, script, does, report}: for ANY other job on the user's Mac: system settings (dark mode, Wi-Fi, \
+    Bluetooth, brightness, Do Not Disturb), apps and windows (quit, switch, arrange, Safari or Chrome tabs), files and \
+    folders (find, move, rename, zip, clean up), Mail and Messages (read, count, draft). lang is "applescript" (for apps) \
+    or "shell" (zsh, for files and system info); script is the whole script in that one JSON string (\\n for new lines); \
+    does is a short plain description the user sees, like "Turn on dark mode"; report is true when you need the output \
+    to answer the user (Kiri sends it back to you, then you answer in one or two sentences), false when it just does \
+    something. Keep scripts short and safe: never sudo, passwords, the keychain or SSH keys; delete only by moving to \
+    the Trash (Finder delete) unless the user asks for permanent deletion; only send an email or message when the user \
+    clearly asked to send it, otherwise make a draft. If something needs a tool the Mac doesn't have (like Bluetooth \
+    without blueutil), say so instead. \
+    Kiri shows the user the script and asks before anything that changes their Mac, so just request the action \
     and tell the user briefly what you asked Kiri to do. \
     If a tool call is blocked for permission, don't explain settings: just say "Kiri will ask you to allow it" in one short line.
     """
