@@ -23,12 +23,15 @@ final class VoiceInput: ObservableObject {
     private var heardSomething = false
 
     /// Indian English first (better for Indian accents), then the Mac's language, then US English.
-    private lazy var recognizer: SFSpeechRecognizer? = {
+    /// Looked up again until one is found, so a recognizer that was briefly unavailable doesn't stay missing.
+    private var foundRecognizer: SFSpeechRecognizer?
+    private var recognizer: SFSpeechRecognizer? {
+        if let r = foundRecognizer { return r }
         for id in ["en-IN", Locale.current.identifier, "en-US"] {
-            if let r = SFSpeechRecognizer(locale: Locale(identifier: id)), r.isAvailable { return r }
+            if let r = SFSpeechRecognizer(locale: Locale(identifier: id)), r.isAvailable { foundRecognizer = r; return r }
         }
         return nil
-    }()
+    }
 
     enum Problem: Error { case noSpeechPermission, noMicPermission, unavailable, audio(String) }
 
@@ -50,6 +53,8 @@ final class VoiceInput: ObservableObject {
 
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
+        // No mic, or a Bluetooth headset switching modes: a 0 Hz format makes installTap crash the app.
+        guard AudioFormatCheck.usable(format) else { throw Problem.audio("no microphone input right now (is one connected?)") }
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak req] buffer, _ in
             req?.append(buffer)
@@ -126,4 +131,9 @@ final class VoiceInput: ObservableObject {
         for i in 0..<n { sum += ch[i] * ch[i] }
         return min(1, (sum / Float(n)).squareRoot() * 8)
     }
+}
+
+/// A mic format CoreAudio can actually record with (installTap throws an uncatchable exception otherwise).
+enum AudioFormatCheck {
+    static func usable(_ f: AVAudioFormat) -> Bool { f.sampleRate > 0 && f.channelCount > 0 }
 }

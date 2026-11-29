@@ -47,6 +47,7 @@ extension PetState {
         let edits = allowEdits
         withUndoSnapshot(for: dir, edits: edits) { [weak self] snap in
             guard let self else { return }
+            if !self.busy, self.activity == "Getting ready…" { self.activity = nil }   // that spinner was for this background job
             task.snapshot = snap
             task.status = .running
             let full = prompt + "\n\n(This is a background task: work on your own, don't ask questions, and finish with a 1-2 sentence summary.)"

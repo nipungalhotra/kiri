@@ -39,7 +39,7 @@ final class BuddyController {
     let panel: PetPanel
     private weak var owlPanel: NSWindow?
     private weak var pet: PetState?
-    private var observer: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
 
     init(style: CharacterStyle, owlPanel: NSWindow, pet: PetState) {
         state = BuddyState(style: style)
@@ -59,11 +59,10 @@ final class BuddyController {
         panel.contentView = host
         RenderGate.shared.watch(panel)
         follow()
-        observer = NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: owlPanel, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.follow() }
-        }
-        NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: owlPanel, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.follow() }
+        observers = [NSWindow.didMoveNotification, NSWindow.didResizeNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: owlPanel, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.follow() }
+            }
         }
         panel.orderFrontRegardless()
         state.say("Hi Hoot! I'll watch the tests 🧪", for: 4)
@@ -77,7 +76,8 @@ final class BuddyController {
     }
 
     func close() {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        observers = []
         panel.orderOut(nil)
         RenderGate.shared.refresh()
     }

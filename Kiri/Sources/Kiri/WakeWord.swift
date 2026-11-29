@@ -53,12 +53,15 @@ final class WakeWord {
         func append(_ b: AVAudioPCMBuffer) { lock.lock(); let r = req; lock.unlock(); r?.append(b) }
     }
 
-    private lazy var recognizer: SFSpeechRecognizer? = {
+    /// Looked up again until one is found, so a recognizer that was briefly unavailable doesn't stay missing.
+    private var foundRecognizer: SFSpeechRecognizer?
+    private var recognizer: SFSpeechRecognizer? {
+        if let r = foundRecognizer { return r }
         for id in ["en-IN", Locale.current.identifier, "en-US"] {
-            if let r = SFSpeechRecognizer(locale: Locale(identifier: id)), r.isAvailable, r.supportsOnDeviceRecognition { return r }
+            if let r = SFSpeechRecognizer(locale: Locale(identifier: id)), r.isAvailable, r.supportsOnDeviceRecognition { foundRecognizer = r; return r }
         }
         return nil
-    }()
+    }
 
     /// How "Hey Hoot" / "Hey Kiri" come out of Apple's on-device recognizer (measured: e.g. "Play hold",
     /// "Hey ho", "Hey Carrie"). "Hey Siri" is deliberately NOT accepted, so Kiri never competes with Siri.
@@ -118,9 +121,12 @@ final class WakeWord {
         guard SFSpeechRecognizer.authorizationStatus() == .authorized else { problem("wake: no speech permission"); return }
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { problem("wake: no mic permission"); return }
         let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        // No mic, or a Bluetooth headset switching modes: a 0 Hz format makes installTap crash the app. Try again next tick.
+        guard AudioFormatCheck.usable(format) else { problem("wake: no microphone input right now"); return }
         input.removeTap(onBus: 0)
         let feed = self.feed
-        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buf, _ in feed.append(buf) }
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buf, _ in feed.append(buf) }
         engine.prepare()
         do { try engine.start() } catch { input.removeTap(onBus: 0); Log.write("wake: mic start failed: \(error.localizedDescription)"); return }
         running = true

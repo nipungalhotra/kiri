@@ -201,6 +201,7 @@ struct SetupView: View {
 @MainActor
 final class SetupWindow {
     private var window: NSWindow?
+    private var activeObserver: NSObjectProtocol?
     let check = SetupCheck()
 
     func show(state: PetState) {
@@ -217,9 +218,11 @@ final class SetupWindow {
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
-        // re-check when you come back from System Settings or Terminal
-        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { if self?.window?.isVisible == true { self?.check.refresh() } }
+        // re-check when you come back from System Settings or Terminal (registered once, however often it's opened)
+        if activeObserver == nil {
+            activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if self?.window?.isVisible == true { self?.check.refresh() } }
+            }
         }
     }
 

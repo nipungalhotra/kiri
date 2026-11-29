@@ -11,7 +11,9 @@ struct ChatMessage: Identifiable, Equatable {
 /// Everything Kiri knows and feels. All UI reads from here.
 @MainActor
 final class PetState: ObservableObject {
-    @Published var mood: Mood = .idle
+    @Published var mood: Mood = .idle { didSet { if mood != oldValue { moodChangedAt = Date() } } }
+    /// When the mood last changed: a passing mood (happy, sad, thinking…) that nobody resets is settled after a while.
+    private(set) var moodChangedAt = Date()
     @Published var bubble: String?
     @Published var offerFix = false
     @Published var chatOpen = false {
@@ -245,7 +247,7 @@ final class PetState: ObservableObject {
 
     /// Show a speech bubble. `seconds == nil` keeps it until replaced.
     func say(_ text: String, mood newMood: Mood? = nil, for seconds: Double? = 6) {
-        if let newMood { mood = newMood }
+        if let newMood { feel(newMood, for: max(seconds ?? 8, 2)) }   // the mood passes with the bubble
         bubble = text
         bubbleToken += 1
         let token = bubbleToken
@@ -271,6 +273,18 @@ final class PetState: ObservableObject {
     /// `--mood working` (etc.) pins a mood, for testing how heavy each mood is.
     static let pinnedMood: Mood? = CommandLine.arguments.firstIndex(of: "--mood").flatMap {
         $0 + 1 < CommandLine.arguments.count ? Mood(rawValue: CommandLine.arguments[$0 + 1]) : nil }
+
+    /// Safety net: a passing mood that some path set and never reset (Hoot stuck happy, or the notch stuck open)
+    /// goes back to resting once nothing is happening. Sad stays while the tests are red or the battery is low.
+    func shouldSettleStuckMood(now: Date = Date()) -> Bool {
+        Self.moodIsStuck(mood, since: moodChangedAt, now: now, doingSomething: busy || testing || offerFix || activity != nil || bubble != nil,
+                         keepSad: PetSignals.shared.batteryLow || lastTestsPassed == false) && Self.pinnedMood == nil
+    }
+
+    nonisolated static func moodIsStuck(_ mood: Mood, since: Date, now: Date, doingSomething: Bool, keepSad: Bool) -> Bool {
+        guard !doingSomething, mood != .idle, mood != .sleepy, !(mood == .sad && keepSad) else { return false }
+        return now.timeIntervalSince(since) > 15
+    }
 
     func settle() {
         moodToken += 1
@@ -312,6 +326,7 @@ final class PetState: ObservableObject {
         if !busy, !testing, !offerFix, !quiet, bubble == nil, let morning = morningGreeting() { say(morning, for: 10) }
         runDueAutomations()
         checkMeetings()
+        if shouldSettleStuckMood() { settle() }
         guard !busy, !testing, !offerFix, mood == .idle || mood == .sleepy || (mood == .sad && PetSignals.shared.batteryLow) else { return }
         settle()
         if isLate && !saidGoodnight {
@@ -353,11 +368,25 @@ final class PetState: ObservableObject {
     }
 
     func newChat() {
+        runGeneration += 1            // the stopped run's last events must not land in the new chat
         claude.stop()
+        reviewRun(denied: deniedCalls) // anything it already changed still gets Keep / Undo
         sessionID = nil
         messages = []
         offerFix = false
+        busy = false
+        activity = nil
+        pendingActions = []
+        deniedCalls = []
+        toolCalls = [:]
+        inConversation = false
+        speechStream = SpeechStream()
+        bubble = nil
+        settle()
     }
+
+    /// Bumped by New Chat so events from a run that was stopped are ignored.
+    private var runGeneration = 0
 
     func note(_ text: String) { messages.append(ChatMessage(role: .note, text: text)) }
 
@@ -645,6 +674,7 @@ final class PetState: ObservableObject {
         Log.write("send pressed busy=\(busy) project=\(projectURL?.path ?? "nil")")
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        if display == nil { scriptRounds = 0 }
         // background jobs and automations can be set up even while Kiri is busy
         if display == nil, let job = Self.backgroundTask(in: text) {
             messages.append(ChatMessage(role: .user, text: text))
@@ -724,9 +754,11 @@ final class PetState: ObservableObject {
             guard let self, self.busy else { snap?.discard(); return }
             self.currentSnapshot = snap
             self.activity = "Thinking…"
+            let gen = self.runGeneration
             self.claude.send(prompt: text, cwd: dir, sessionID: self.sessionID, allowEdits: self.allowEdits,
                              extraAllowedTools: extraAllowedTools, forceEdits: forceEdits, addDirs: addDirs) { [weak self] event in
-                self?.handle(event)
+                guard let self, self.runGeneration == gen else { return }
+                self.handle(event)
             }
         }
     }
@@ -770,6 +802,10 @@ final class PetState: ObservableObject {
             busy = false
             activity = nil
             if isError {
+                reviewRun(denied: deniedCalls)      // Keep / Undo for any edits, and no leftover backup
+                pendingActions = []
+                deniedCalls = []
+                speechStream = SpeechStream()
                 note("Something went wrong: \(result ?? "unknown error")")
                 say("Oops, that didn't work 😣", mood: .sad, for: 5)
                 feel(.sad, for: 4)
@@ -799,9 +835,14 @@ final class PetState: ObservableObject {
             deniedCalls = []
             reviewRun(denied: denied)
             Task { @MainActor in
-                await self.runActions(actions)
+                let reports = await self.runActions(actions)
                 self.askToContinue(after: denied)
-                if denied.isEmpty { self.continueConversation() } else { self.inConversation = false }
+                if !reports.isEmpty, denied.isEmpty, self.scriptRounds < 3 {
+                    self.scriptRounds += 1
+                    self.send("Results from my Mac:\n\n" + reports.joined(separator: "\n\n")
+                              + "\n\nAnswer me briefly using these results. If a script failed, fix it and try once more.",
+                              shownAs: "📋 Mac results", spoken: self.inConversation, skipLocal: true)
+                } else if denied.isEmpty { self.continueConversation() } else { self.inConversation = false }
             }
         case .failed(let why):
             busy = false
@@ -816,9 +857,15 @@ final class PetState: ObservableObject {
 
     // MARK: Mac actions & approvals
 
-    private func runActions(_ actions: [MacAction]) async {
+    /// Runs Claude's Mac actions. Returns what look-up scripts found, for Claude to answer with.
+    private func runActions(_ actions: [MacAction]) async -> [String] {
         let userSaid = messages.last { $0.role == .user }?.text ?? ""
+        var reports: [String] = []
         for a in actions {
+            if a.kind == "mac_script" {
+                if let r = await runScript(a) { reports.append(r) }
+                continue
+            }
             if let q = MacActions.approvalQuestion(for: a, userSaid: userSaid),
                !Approval.ask(q.title, q.detail, allow: q.allow) {
                 note("🦉 Okay, I didn't do that.")
@@ -833,6 +880,52 @@ final class PetState: ObservableObject {
             if speakReplies { Voice.shared.speak(result) }
         }
         if !actions.isEmpty { feel(.happy, for: 2) }
+        return reports
+    }
+
+    /// How many times in a row Kiri has sent script results back to Claude (stops loops).
+    private var scriptRounds = 0
+
+    /// One script from Claude: Kiri checks it, asks you (showing the exact script) unless it only looks
+    /// things up, runs it, and returns the output when Claude needs it to answer.
+    private func runScript(_ a: MacAction) async -> String? {
+        let raw = (a.args["lang"] as? String ?? "applescript").lowercased()
+        let lang = ["shell", "zsh", "bash", "sh"].contains(raw) ? "shell" : "applescript"
+        let script = a.args["script"] as? String ?? ""
+        var does = (a.args["does"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if does.isEmpty { does = "Do something on your Mac" }
+        let report = a.args["report"] as? Bool ?? false
+        switch MacScript.review(lang: lang, script: script) {
+        case .blocked(let why):
+            Log.write("mac_script blocked: \(why)")
+            note("🛑 I won't run that: \(why)")
+            say("🛑 I won't run that", for: 5)
+            return nil
+        case .ask(let warning):
+            let sends = warning?.hasPrefix("✉️") == true
+            let detail = "Hoot wants to: \(does)\n\n" + (warning.map { "\($0)\n\n" } ?? "")
+                + "\(lang == "shell" ? "Shell command" : "AppleScript"):\n\(script.prefix(1500))"
+            guard Approval.ask(sends ? "Send this message?" : "Run this on your Mac?", detail, allow: sends ? "Send" : "Run") else {
+                note("🦉 Okay, I didn't do that.")
+                return nil
+            }
+        case .runNow: break
+        }
+        mood = .working
+        activity = does
+        let (ok, out) = await MacScript.run(lang: lang, script: script)
+        activity = nil
+        Log.write("mac_script \(lang) ok=\(ok) \(Log.secret(does, max: 80))")
+        if !ok, let hint = MacScript.permissionHint(out) {
+            note("🦉 \(hint)")
+            say(hint, for: 8)
+            return nil
+        }
+        if report || !ok { return "\(does): " + (ok ? (out.isEmpty ? "(it printed nothing)" : out) : "FAILED: \(out)") }
+        note("🦉 ✅ \(does)" + (out.isEmpty || out.count > 300 ? "" : "\n\(out)"))
+        say("✅ \(does)", for: 4)
+        if speakReplies, !quiet { Voice.shared.speak("Done.") }
+        return nil
     }
 
     /// Claude Code refused some tool calls: show exactly what Claude wanted and let the user allow it once.
