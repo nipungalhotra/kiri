@@ -11,7 +11,9 @@ struct NotchInfo {
     let simulated: Bool
 
     /// The real notch on this screen, if it has one.
-    static func real(on screen: NSScreen? = NSScreen.main) -> NotchInfo? {
+    /// Looks at the built-in display, not whichever screen has focus, so starting Kiri while you work on
+    /// an external monitor still finds the notch.
+    static func real(on screen: NSScreen? = NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main) -> NotchInfo? {
         guard let s = screen, s.safeAreaInsets.top > 0,
               let l = s.auxiliaryTopLeftArea, let r = s.auxiliaryTopRightArea else { return nil }
         return NotchInfo(screen: s, width: s.frame.width - l.width - r.width, height: s.safeAreaInsets.top, simulated: false)
@@ -167,7 +169,7 @@ struct NotchRootView: View {
                 .frame(width: size.width, height: size.height)
                 .onHover { controller.hover($0) }
                 .onTapGesture { state.petTapped() }
-                .contextMenu { NotchMenu(state: state) }
+                .contextMenu { NotchMenu(state: state, hide: { controller.hide() }) }
             if state.chatOpen {
                 ChatView(state: state)
                     .frame(width: 420, height: NotchLayout.chatHeight)
@@ -180,13 +182,22 @@ struct NotchRootView: View {
     }
 }
 
+/// Same menu as the desktop owl's.
 struct NotchMenu: View {
     @ObservedObject var state: PetState
+    var hide: () -> Void = {}
     var body: some View {
         Button(state.chatOpen ? "Close chat" : "Open chat") { state.chatOpen.toggle() }
         Button("Run tests") { state.runTests() }
         Button("Choose project…") { state.chooseProject() }
         Divider()
+        Menu("Character") {
+            ForEach(CharacterStyle.allCases) { s in
+                Button((s == state.style ? "✓ " : "") + s.title) { state.useStyle(s) }
+            }
+        }
+        Divider()
+        Button("Hide Kiri") { hide() }
         Button("Quit Kiri") { NSApp.terminate(nil) }
     }
 }

@@ -133,7 +133,7 @@ final class PetState: ObservableObject {
 
     func refreshTestPlan(then done: ((TestRunner.Plan?) -> Void)? = nil) {
         guard let dir = projectURL else { testPlan = nil; done?(nil); return }
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let plan = TestRunner.detect(in: dir)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.projectURL == dir else { return }
@@ -423,7 +423,8 @@ final class PetState: ObservableObject {
         onBuddyEvent?(.testsStarted)
         if !silent { say("Running \(plan.label)… 🤞", for: nil) }
 
-        TestRunner.run(plan, in: dir, progress: { [weak self] p in
+        testsStopped = false
+        testProcess = TestRunner.run(plan, in: dir, progress: { [weak self] p in
             guard let self, self.testing else { return }
             let line = "Running tests… \(p.passed) passed" + (p.failed > 0 ? " · \(p.failed) failed" : "")
             self.activity = line
@@ -433,6 +434,14 @@ final class PetState: ObservableObject {
             Log.write("tests \(plan.label) passed=\(ok): \(TestRunner.summary(of: output))")
             self.testing = false
             self.activity = nil
+            self.testProcess = nil
+            if self.testsStopped {
+                self.testsStopped = false
+                self.note("⏹ Stopped the tests.")
+                self.say("Stopped the tests ⏹", for: 3)
+                self.settle()
+                return
+            }
             self.lastTestOutput = output
             let summary = TestRunner.summary(of: output)
             let changed = self.lastTestsPassed != ok
@@ -612,21 +621,27 @@ final class PetState: ObservableObject {
         busy = true
         mood = .thinking
         activity = "Thinking…"
+        let shown = ChatMessage(role: .user, text: text)
+        messages.append(shown)                         // your message shows right away, not after the model answers
+        localBrainToken += 1
+        let token = localBrainToken
         Task { @MainActor in
             let route = await LocalBrain.route(text)
+            guard token == self.localBrainToken else { return }      // you pressed Stop
             self.busy = false
             self.activity = nil
             switch route {
             case .command(let q)?:
+                self.messages.removeAll { $0.id == shown.id }        // runQuick adds it again
                 self.runQuick(q, text: text, spoken: spoken)
             case .answer(let a)?:
-                self.messages.append(ChatMessage(role: .user, text: text))
                 self.messages.append(ChatMessage(role: .kiri, text: a))
                 if !self.chatOpen { self.say(a, for: 8) }
                 self.feel(.happy, for: 2)
-                if self.speakReplies && !self.quiet { Voice.shared.speak(a) }
+                if spoken, self.speakReplies, !self.quiet { Voice.shared.speak(a) }   // typed questions get a typed answer
                 if spoken { self.continueConversation() }
             default:
+                self.messages.removeAll { $0.id == shown.id }        // send adds it again
                 self.send(text, spoken: spoken, skipLocal: true)
             }
         }
@@ -771,7 +786,20 @@ final class PetState: ObservableObject {
         offerReview(title: currentAsk, files: files, snapshot: snap)
     }
 
-    func stop() { claude.stop(); Voice.shared.stop() }
+    func stop() {
+        claude.stop()
+        ClaudeRunner.stopQuick()          // Commit / Open PR's quick question
+        Voice.shared.stop()
+        localBrainToken += 1              // a local answer still on its way is dropped
+        if busy, activity == "Thinking…", !claude.isRunning { busy = false; activity = nil; settle() }
+        if testing, let p = testProcess { testsStopped = true; TestRunner.stopTree(p.processIdentifier) }
+    }
+
+    /// The running test process, so Stop can end a run that hangs.
+    private var testProcess: Process?
+    private var testsStopped = false
+    /// Bumped by Stop so a local-model answer that arrives afterwards is ignored.
+    private var localBrainToken = 0
 
     private func handle(_ event: ClaudeEvent) {
         switch event {
@@ -953,14 +981,19 @@ final class PetState: ObservableObject {
         }
         var tools: [String] = []
         var edits = false
+        var multiLine = false
         for call in denied {
             switch call.name {
             case "Edit", "MultiEdit", "Write", "NotebookEdit": edits = true
-            case "Bash": if !call.detail.isEmpty { tools.append("Bash(\(call.detail))") }
+            case "Bash":
+                // a rule is one line; a multi-line command can't be allowed once, so Claude is asked to split it
+                let cmd = call.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cmd.isEmpty, !cmd.contains("\n"), !cmd.contains(")") { tools.append("Bash(\(cmd))") } else { multiLine = true }
             default: tools.append(call.name)
             }
         }
-        send("I approved what you asked for (\(denied.count) action\(denied.count == 1 ? "" : "s")). Please continue.",
+        send("I approved what you asked for (\(denied.count) action\(denied.count == 1 ? "" : "s")). Please continue."
+             + (multiLine ? " One command had several lines and can't be allowed once: run its steps as separate one-line commands." : ""),
              shownAs: "✅ Allowed once, continue", extraAllowedTools: tools, forceEdits: edits)
     }
 }

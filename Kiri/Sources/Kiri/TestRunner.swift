@@ -24,9 +24,11 @@ enum TestRunner {
 
         let pyTests = top.contains { ($0.hasPrefix("test_") || $0.hasSuffix("_test.py")) && $0.hasSuffix(".py") }
         if pyTests || has("pytest.ini") || has("pyproject.toml") || has("setup.py") || has("tests") {
+            // the project's own virtualenv first, so its packages (and pytest) are found
+            let py = [".venv/bin/python", "venv/bin/python", "env/bin/python"].first { fm.isExecutableFile(atPath: dir.appendingPathComponent($0).path) } ?? "python3"
             return Plan(
-                command: "if python3 -c 'import pytest' 2>/dev/null; then python3 -m pytest -q; else python3 -m unittest discover -v; fi",
-                label: "python tests")
+                command: "if \(py) -c 'import pytest' 2>/dev/null; then \(py) -m pytest -q; else \(py) -m unittest discover -v; fi",
+                label: py == "python3" ? "python tests" : "python tests (\(py.split(separator: "/").first ?? "venv"))")
         }
         if has("Makefile"),
            let mk = try? String(contentsOf: dir.appendingPathComponent("Makefile"), encoding: .utf8),
@@ -59,7 +61,7 @@ enum TestRunner {
     /// Runs `plan` in `dir`; streams live pass/fail counts to `progress`, then calls `completion(passed, output)`.
     /// Both callbacks arrive on the main queue.
     @discardableResult
-    static func run(_ plan: Plan, in dir: URL, progress: ((Progress) -> Void)? = nil,
+    static func run(_ plan: Plan, in dir: URL, timeout: TimeInterval = 600, progress: ((Progress) -> Void)? = nil,
                     completion: @escaping (Bool, String) -> Void) -> Process {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
@@ -76,6 +78,10 @@ enum TestRunner {
                 DispatchQueue.main.async { completion(false, "Couldn't run `\(plan.command)`: \(error.localizedDescription)") }
                 return
             }
+            // a hung test run is stopped after `timeout` (the whole tree: zsh, npm, pytest…)
+            var timedOut = false
+            let killer = DispatchWorkItem { if p.isRunning { timedOut = true; stopTree(p.processIdentifier) } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
             var all = Data()
             var partial = ""
             var counts = Progress()
@@ -95,11 +101,29 @@ enum TestRunner {
                 }
             }
             p.waitUntilExit()
-            let output = String(data: all, encoding: .utf8) ?? ""
-            let ok = p.terminationStatus == 0
+            killer.cancel()
+            var output = String(data: all, encoding: .utf8) ?? ""
+            if timedOut { output += "\n[Kiri stopped the tests after \(Int(timeout / 60)) minutes: they seemed stuck]" }
+            let ok = p.terminationStatus == 0 && !timedOut
             DispatchQueue.main.async { completion(ok, output) }
         }
         return p
+    }
+
+    /// Stops a process and everything it started (children first), so the output pipe closes.
+    static func stopTree(_ pid: Int32) {
+        let kids = Process()
+        kids.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        kids.arguments = ["-P", String(pid)]
+        let out = Pipe()
+        kids.standardOutput = out
+        kids.standardError = FileHandle.nullDevice
+        if (try? kids.run()) != nil {
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            kids.waitUntilExit()
+            for line in String(decoding: data, as: UTF8.self).split(separator: "\n") { if let c = Int32(line) { stopTree(c) } }
+        }
+        kill(pid, SIGTERM)
     }
 
     /// One short line that sums up a test run, e.g. "Ran 4 tests … FAILED (failures=1)".

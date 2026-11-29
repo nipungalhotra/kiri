@@ -61,8 +61,23 @@ enum UserProfile {
 
     enum Request: Equatable { case callMe(String), remember(String), list, forget(String), forgetAll }
 
-    static func parse(_ text: String) -> Request? {
+    static func parse(_ said: String) -> Request? {
+        // "Hey Hoot, call me Sam" → "call me Sam"
+        let text = said.replacingOccurrences(of: #"^\s*(?:(?:hey|hi|ok|okay)[\s,]+)?(?:hoot|kiri)[\s,!.]+"#, with: "", options: [.regularExpression, .caseInsensitive])
         let t = QuickCommand.normalize(text)
+        // The same text with the user's own capitals: lead-ins ("hey hoot", "please") and trailing punctuation
+        // removed, but nothing else, so slices line up with what was said.
+        var o = text.replacingOccurrences(of: "’", with: "'").trimmingCharacters(in: CharacterSet(charactersIn: " .!?,").union(.whitespacesAndNewlines))
+        for p in ["hey hoot ", "hoot ", "please ", "can you please ", "can you ", "could you ", "would you ", "just "] where o.lowercased().hasPrefix(p) {
+            o = String(o.dropFirst(p.count))
+        }
+        func originalRest(after prefixes: [String]) -> String? {
+            for p in prefixes where o.lowercased().hasPrefix(p) {
+                let r = String(o.dropFirst(p.count)).trimmingCharacters(in: .whitespaces)
+                return r.count >= 2 ? r : nil
+            }
+            return nil
+        }
         func rest(after prefixes: [String]) -> String? {
             for p in prefixes where t.hasPrefix(p) {
                 let r = String(t.dropFirst(p.count)).trimmingCharacters(in: .whitespaces)
@@ -70,20 +85,20 @@ enum UserProfile {
             }
             return nil
         }
-        if let n = rest(after: ["call me ", "my name is ", "my name's "]), n.split(separator: " ").count <= 3 {
-            // keep the user's own capitalisation
-            let original = text.trimmingCharacters(in: CharacterSet(charactersIn: " .!").union(.whitespacesAndNewlines))
-            let cap = original.split(separator: " ").suffix(n.split(separator: " ").count).joined(separator: " ")
-            return .callMe(cap.prefix(1).uppercased() + cap.dropFirst())
+        if let n = rest(after: ["call me ", "my name is ", "my name's "]), n.split(separator: " ").count <= 3,
+           var name = originalRest(after: ["call me ", "my name is ", "my name's "]) {
+            // keep the user's own capitalisation, minus a trailing "please" / "now" / "hoot"
+            for s in [" please", " now", " hoot", " thanks"] where name.lowercased().hasSuffix(s) { name = String(name.dropLast(s.count)) }
+            return .callMe(name.prefix(1).uppercased() + name.dropFirst())
         }
         if ["what do you remember about me", "what do you know about me", "what have you remembered", "what do you remember"].contains(t) { return .list }
         if ["forget everything about me", "forget everything you know about me", "forget all about me", "forget everything"].contains(t) { return .forgetAll }
         if let r = rest(after: ["forget that ", "forget about ", "don't remember that "]) { return .forget(r) }
         if t.hasPrefix("remember to ") { return nil }                 // a reminder: Claude/Reminders handle that
-        if let r = rest(after: ["remember that ", "remember i ", "remember my ", "please remember ", "note that i ", "remember this: "]) {
-            let lead = t.hasPrefix("remember i ") ? "I " : (t.hasPrefix("remember my ") ? "My " : "")
-            let original = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let tail = String(original.suffix(r.count))               // keep the user's own capitalisation
+        let rememberLeads = ["remember that ", "remember i ", "remember my ", "please remember ", "remember this: ", "note that i "]
+        if rest(after: rememberLeads) != nil, let tail = originalRest(after: rememberLeads) {
+            let low = o.lowercased()
+            let lead = low.hasPrefix("remember i ") || low.hasPrefix("note that i ") ? "I " : (low.hasPrefix("remember my ") ? "My " : "")
             return .remember(lead + (lead.isEmpty ? tail.prefix(1).uppercased() + tail.dropFirst() : tail))
         }
         return nil

@@ -57,7 +57,7 @@ final class ClaudeRunner {
     If a tool call is blocked for permission, don't explain settings: just say "Kiri will ask you to allow it" in one short line.
     """
 
-    static let claudePath: String? = {
+    private static func findClaude() -> String? {
         let fm = FileManager.default
         let home = NSHomeDirectory()
         let candidates = [
@@ -67,10 +67,27 @@ final class ClaudeRunner {
         if let hit = candidates.first(where: { fm.isExecutableFile(atPath: $0) }) { return hit }
         let out = shell("command -v claude")
         return out.isEmpty ? nil : out
-    }()
+    }
+
+    /// Where `claude` is, and the login-shell environment. Looked up again (at most once a minute) while
+    /// `claude` is missing, so installing Claude Code or gh after Kiri started works without a restart.
+    private static let cacheLock = NSLock()
+    nonisolated(unsafe) private static var cache: (path: String?, env: [String: String], at: Date)?
+    private static func current() -> (path: String?, env: [String: String]) {
+        cacheLock.lock(); defer { cacheLock.unlock() }
+        if let c = cache, c.path != nil || Date().timeIntervalSince(c.at) < 60 {
+            if let p = c.path, !FileManager.default.isExecutableFile(atPath: p) { cache = nil } else { return (c.path, c.env) }
+        }
+        let path = findClaude()
+        let env = makeEnvironment(claude: path)
+        cache = (path, env, Date())
+        return (path, env)
+    }
+    static var claudePath: String? { current().path }
+    static var environment: [String: String] { current().env }
 
     /// The user's login-shell PATH, so `node`, `npm`, `python3`, `cargo` etc. resolve like in Terminal.
-    static let environment: [String: String] = {
+    private static func makeEnvironment(claude: String?) -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         // If Kiri itself was started from inside a Claude Code session, that session's private
         // login token and settings leak into our environment and break a standalone `claude` run.
@@ -83,12 +100,12 @@ final class ClaudeRunner {
             }
         }
         var parts = shell("echo $PATH").split(separator: ":").map(String.init)
-        if let c = claudePath { parts.insert((c as NSString).deletingLastPathComponent, at: 0) }
+        if let c = claude { parts.insert((c as NSString).deletingLastPathComponent, at: 0) }
         parts += ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
         var seen = Set<String>()
         env["PATH"] = parts.filter { !$0.isEmpty && seen.insert($0).inserted }.joined(separator: ":")
         return env
-    }()
+    }
 
     static let signInHelp = """
     I can't reach Claude. Please sign in: open Terminal, run `claude --setting-sources project,local`, \
@@ -107,10 +124,22 @@ final class ClaudeRunner {
               let comps = URLComponents(string: base), let host = comps.host,
               ["localhost", "127.0.0.1", "::1"].contains(host) else { return false }
         let port = comps.port ?? (comps.scheme == "https" ? 443 : 80)
-        return !isListening(port: port)
+        return !isListening(host: host, port: port)
     }
 
-    private static func isListening(port: Int) -> Bool {
+    private static func isListening(host: String, port: Int) -> Bool {
+        if host == "::1" {
+            let fd = socket(AF_INET6, SOCK_STREAM, 0)
+            guard fd >= 0 else { return false }
+            defer { close(fd) }
+            var addr = sockaddr_in6()
+            addr.sin6_family = sa_family_t(AF_INET6)
+            addr.sin6_port = in_port_t(UInt16(port).bigEndian)
+            addr.sin6_addr = in6addr_loopback
+            return withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) }
+            } == 0
+        }
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { close(fd) }
@@ -140,8 +169,16 @@ final class ClaudeRunner {
 
     /// One quick question with no tools and no chat history (e.g. "write a commit message").
     /// Calls back on the main thread with Claude's answer, or nil if it failed.
-    static func quick(_ prompt: String, cwd: URL, completion: @escaping @MainActor (String?) -> Void) {
+    /// Quick runs in flight, so Stop can end them too.
+    nonisolated(unsafe) private static var quickRuns: [Process] = []
+    static func stopQuick() {
+        cacheLock.lock(); let runs = quickRuns; cacheLock.unlock()
+        runs.forEach { if $0.isRunning { $0.terminate() } }
+    }
+
+    static func quick(_ prompt: String, cwd: URL, timeout: TimeInterval = 120, completion: @escaping @MainActor (String?) -> Void) {
         guard let exe = claudePath else { DispatchQueue.main.async { completion(nil) }; return }
+        let env = environment
         DispatchQueue.global(qos: .userInitiated).async {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: exe)
@@ -150,15 +187,21 @@ final class ClaudeRunner {
             if shouldSkipUserSettings() { args += ["--setting-sources", "project,local"] }
             p.arguments = args
             p.currentDirectoryURL = cwd
-            p.environment = environment
+            p.environment = env
             p.standardInput = FileHandle.nullDevice
             let out = Pipe()
             p.standardOutput = out
             p.standardError = FileHandle.nullDevice
             var answer: String?
             if (try? p.run()) != nil {
+                cacheLock.lock(); quickRuns.append(p); cacheLock.unlock()
+                // never hang forever (Commit and Open PR wait on this)
+                let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
                 let data = out.fileHandleForReading.readDataToEndOfFile()
                 p.waitUntilExit()
+                killer.cancel()
+                cacheLock.lock(); quickRuns.removeAll { $0 === p }; cacheLock.unlock()
                 if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                    (obj["is_error"] as? Bool) != true, let r = obj["result"] as? String {
                     answer = r.trimmingCharacters(in: .whitespacesAndNewlines)

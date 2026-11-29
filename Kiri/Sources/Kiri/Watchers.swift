@@ -17,14 +17,28 @@ final class FolderWatcher {
         return parts.contains { ignoredFolders.contains($0) }
     }
 
+    private let root: String
+    /// FSEvents says /private/var/…, Foundation says /var/…: compare them the same way.
+    static func plain(_ path: String) -> String {
+        var p = path.hasSuffix("/") ? String(path.dropLast()) : path
+        if p.hasPrefix("/private/") { p = String(p.dropFirst("/private".count)) }
+        return p
+    }
+
     init?(folder: URL, onChange: @escaping () -> Void) {
         self.onChange = onChange
+        self.root = folder.resolvingSymlinksInPath().path
         var ctx = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
         let cb: FSEventStreamCallback = { _, info, count, paths, _, _ in
             guard let info else { return }
             let me = Unmanaged<FolderWatcher>.fromOpaque(info).takeUnretainedValue()
             let list = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String] ?? []
-            let relevant = list.prefix(count).contains { !FolderWatcher.isIgnored($0) }
+            // judge only the part inside the project: a project kept in ~/build/… or ~/dist/… still counts
+            let root = FolderWatcher.plain(me.root) + "/"
+            let relevant = list.prefix(count).contains { p in
+                let path = FolderWatcher.plain(p)
+                return !FolderWatcher.isIgnored(path.hasPrefix(root) ? String(path.dropFirst(root.count)) : path)
+            }
             if relevant { me.schedule() }
         }
         guard let s = FSEventStreamCreate(nil, cb, &ctx, [folder.path] as CFArray,
@@ -102,19 +116,22 @@ final class TerminalWatcher {
     private var offset: UInt64 = 0
     private let onFailure: (Failure) -> Void
 
-    init(onFailure: @escaping (Failure) -> Void) {
+    private let file: URL
+
+    init(file: URL = TerminalWatcher.eventsFile, onFailure: @escaping (Failure) -> Void) {
         self.onFailure = onFailure
+        self.file = file
         let fm = FileManager.default
-        if !fm.fileExists(atPath: Self.eventsFile.path) { fm.createFile(atPath: Self.eventsFile.path, contents: nil) }
+        if !fm.fileExists(atPath: file.path) { fm.createFile(atPath: file.path, contents: nil) }
         // keep an installed hook up to date (it now skips commands that look like they hold secrets)
-        if Self.isInstalled, (try? String(contentsOf: Self.hookFile, encoding: .utf8)) != Self.hookScript {
+        if file == Self.eventsFile, Self.isInstalled, (try? String(contentsOf: Self.hookFile, encoding: .utf8)) != Self.hookScript {
             try? Self.hookScript.write(to: Self.hookFile, atomically: true, encoding: .utf8)
         }
         // Failed commands are private: don't keep old ones around, only watch for new ones.
-        if let h = try? FileHandle(forWritingTo: Self.eventsFile) { try? h.truncate(atOffset: 0); try? h.close() }
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.eventsFile.path)
+        if let h = try? FileHandle(forWritingTo: file) { try? h.truncate(atOffset: 0); try? h.close() }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         offset = 0
-        let fd = open(Self.eventsFile.path, O_EVTONLY)
+        let fd = open(file.path, O_EVTONLY)
         guard fd >= 0 else { return }
         let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .extend], queue: .main)
         src.setEventHandler { [weak self] in self?.readNew() }
@@ -124,13 +141,13 @@ final class TerminalWatcher {
     }
 
     private func readNew() {
-        guard let h = try? FileHandle(forReadingFrom: Self.eventsFile) else { return }
+        guard let h = try? FileHandle(forReadingFrom: file) else { return }
         defer { try? h.close() }
         try? h.seek(toOffset: offset)
         let data = h.readDataToEndOfFile()
         offset += UInt64(data.count)
         // Clear what we've read so commands don't pile up on disk (the hook appends, so new lines still land).
-        if let wh = try? FileHandle(forWritingTo: Self.eventsFile) { try? wh.truncate(atOffset: 0); try? wh.close(); offset = 0 }
+        if let wh = try? FileHandle(forWritingTo: file) { try? wh.truncate(atOffset: 0); try? wh.close(); offset = 0 }
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
             let f = line.split(separator: "\t", maxSplits: 2).map(String.init)
             guard f.count == 3, let code = Int(f[0]) else { continue }

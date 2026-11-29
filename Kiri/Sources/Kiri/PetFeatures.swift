@@ -17,8 +17,14 @@ extension PetState {
     enum BuiltIn: Equatable { case commit, brief, clipboard, achievements, openPR, custom(CustomCommands.Command) }
 
     nonisolated static func builtIn(for text: String, commands: [CustomCommands.Command] = []) -> BuiltIn? {
-        let t = text.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .!?,").union(.whitespacesAndNewlines))
-        func any(_ phrases: [String]) -> Bool { phrases.contains { t == $0 || t.hasPrefix($0 + " ") } }
+        let t = text.lowercased().replacingOccurrences(of: #"[.!?,]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+        // "good morning hoot" and "commit this please" count; "good morning, help me fix auth.py" and
+        // "commit message format?" are ordinary questions for Claude.
+        let fillers: Set<String> = ["please", "now", "hoot", "kiri", "for me", "thanks", "thank you", "please hoot", "hoot please", "now please"]
+        func any(_ phrases: [String]) -> Bool {
+            phrases.contains { t == $0 || (t.hasPrefix($0 + " ") && fillers.contains(String(t.dropFirst($0.count + 1)))) }
+        }
         if let c = CustomCommands.match(text, in: commands) { return .custom(c) }
         if any(["commit", "commit this", "commit my changes", "commit my code", "commit the changes", "make a commit", "please commit"]) { return .commit }
         if any(["brief me", "daily brief", "my daily brief", "give me my daily brief", "good morning", "what's my day", "whats my day", "what's my day like", "plan my day"]) { return .brief }

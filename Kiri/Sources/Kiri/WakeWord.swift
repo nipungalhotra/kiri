@@ -200,14 +200,16 @@ final class WakeWord {
     static let otherAssistants = #"(?:siri|google|alexa|cortana|gemini)"#
     /// With a command after it, only the assistants a Mac really answers to are skipped:
     /// the recognizer often writes "Hey Hoot, open Safari" as "Hey Google, open Safari".
-    static let realAssistants = #"(?:siri)"#
+    static let realAssistants = #"(?:siri|alexa|cortana|gemini|bixby)"#   // "google" stays: it's the recognizer's favourite mishearing of "Hoot"
     /// "Hey <any one word>, open Safari" — the recognizer often turns "Hoot" into a random word.
     static let heyAnyCommandPattern = try! NSRegularExpression(
         pattern: #"^\s*(?:hey|hay|hi|hello|ok|okay)[\s,.!]+(?!"# + realAssistants + #"\b)[\w']+[\s,.!]+(?=(?:"# + commandWords + #")\b)"#,
         options: [.caseInsensitive])
     /// "Hey <one word>" and then a pause — most likely "Hey Hoot" misheard; Kiri then listens for the command.
+    /// Only words that sound like "Hoot" (h/wh + up to 4 letters: hut, hot, hood, who…), not "Hey there", "Hi guys",
+    /// "Okay sure" or other everyday greetings.
     static let shortHeyPattern = try! NSRegularExpression(
-        pattern: #"^\s*(?:hey|hay|hi|hello|ok|okay)[\s,.!]+(?!"# + otherAssistants + #"\b)[\w']+[\s,.!]*$"#,
+        pattern: #"^\s*(?:hey|hay|play)[\s,.!]+(?!(?:how|hi|hello|honey|hun|here|he|her|him|his|hey|have|has|had|hm+|huh|hon|hello|hiya|hold on)\b)(?:wh|h)[a-z']{1,4}[\s,.!]*$"#,
         options: [.caseInsensitive])
 
     static func startsWithCommand(_ text: String) -> Bool {

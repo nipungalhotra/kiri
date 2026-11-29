@@ -15,10 +15,12 @@ enum LocalBrain {
 
     /// Cached "is Ollama running with the model?" (checked at most once a minute).
     nonisolated(unsafe) private static var cached: (ok: Bool, at: Date)?
+    private static let cacheLock = NSLock()
 
     static func isReady() async -> Bool {
         guard enabled else { return false }
-        if let c = cached, Date().timeIntervalSince(c.at) < 60 { return c.ok }
+        let c = cacheLock.withLock { cached }
+        if let c, Date().timeIntervalSince(c.at) < 60 { return c.ok }
         var req = URLRequest(url: base.appendingPathComponent("api/tags"))
         req.timeoutInterval = 1.5
         var ok = false
@@ -28,7 +30,7 @@ enum LocalBrain {
             let want = model.contains(":") ? model : model + ":latest"
             ok = models.contains { ($0["name"] as? String) == want || ($0["model"] as? String) == want }
         }
-        cached = (ok, Date())
+        cacheLock.withLock { cached = (ok, Date()) }
         return ok
     }
 

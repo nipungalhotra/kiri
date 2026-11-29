@@ -48,13 +48,16 @@ enum SelfTest {
 
         // 7. terminal events
         var got: TerminalWatcher.Failure?
-        let tw = TerminalWatcher { got = $0 }
-        if let h = try? FileHandle(forWritingTo: TerminalWatcher.eventsFile) {
+        let scratchEvents = FileManager.default.temporaryDirectory.appendingPathComponent("kiri-events-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: scratchEvents) }
+        let tw = TerminalWatcher(file: scratchEvents) { got = $0 }     // a scratch file, never your real one
+        if let h = try? FileHandle(forWritingTo: scratchEvents) {
             h.seekToEndOfFile(); h.write(Data("1\t/tmp\tnpm run build\n".utf8)); try? h.close()
         }
         RunLoop.main.run(until: Date().addingTimeInterval(1.5))
-        check("reads failed terminal command", got?.command == "npm run build" && got?.code == 1 && tw != nil)
-        let left = (try? FileManager.default.attributesOfItem(atPath: TerminalWatcher.eventsFile.path)[.size] as? UInt64) ?? 99
+        check("reads failed terminal command", got?.command == "npm run build" && got?.code == 1)
+        withExtendedLifetime(tw) {}
+        let left = (try? FileManager.default.attributesOfItem(atPath: scratchEvents.path)[.size] as? UInt64) ?? 99
         check("terminal command cleared from disk after reading", left == 0)
 
         // wake phrase variants, and no false trigger on ordinary speech
@@ -137,6 +140,37 @@ enum SelfTest {
               && WakeWord.command(in: "Hey Google open Safari") == "open Safari" && WakeWord.command(in: "Hey, volume up") == "volume up"
               && WakeWord.commandOffset(in: "hey how are you") == nil && WakeWord.commandOffset(in: "Hey Siri what time is it") == nil)
         check("spoken app names", QuickCommands.spokenAppName("cloud desktop") == "claude" && QuickCommands.spokenAppName("this") == nil)
+        // functional fixes
+        check("everyday greetings don't wake Hoot", ["Hey there", "Hi guys", "Okay sure", "Hey how", "hello everyone", "Hey honey"].allSatisfy { WakeWord.commandOffset(in: $0) == nil }
+              && WakeWord.commandOffset(in: "Hey hood") != nil)
+        check("other assistants' commands don't wake Hoot", WakeWord.commandOffset(in: "Hey Gemini, open Safari") == nil
+              && WakeWord.commandOffset(in: "Hey Alexa open Safari") == nil && WakeWord.command(in: "Hey Google open Safari") == "open Safari")
+        check("names and notes keep your words", UserProfile.parse("Call me Alex please") == .callMe("Alex")
+              && UserProfile.parse("Remember that I use vim.") == .remember("I use vim")
+              && UserProfile.parse("hey hoot, call me Sam") == .callMe("Sam") && UserProfile.parse("Remember my editor is Zed!") == .remember("My editor is Zed"))
+        check("built-ins need the whole phrase", PetState.builtIn(for: "good morning, help me fix auth.py") == nil
+              && PetState.builtIn(for: "commit message format?") == nil && PetState.builtIn(for: "commit this please") == .commit
+              && PetState.builtIn(for: "Good morning Hoot!") == .brief)
+        do {
+            let fm = FileManager.default
+            let proj = fm.temporaryDirectory.appendingPathComponent("kiri-ft-\(UUID().uuidString)/build/app", isDirectory: true)
+            try? fm.createDirectory(at: proj.appendingPathComponent(".venv/bin"), withIntermediateDirectories: true)
+            fm.createFile(atPath: proj.appendingPathComponent("test_x.py").path, contents: Data())
+            fm.createFile(atPath: proj.appendingPathComponent(".venv/bin/python").path, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+            check("project virtualenv is used for tests", TestRunner.detect(in: proj)?.command.contains(".venv/bin/python") == true)
+            var saw = false
+            let w = FolderWatcher(folder: proj) { saw = true }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+            fm.createFile(atPath: proj.appendingPathComponent("app.py").path, contents: Data("x = 1\n".utf8))
+            RunLoop.main.run(until: Date().addingTimeInterval(2.8))
+            check("watch-on-save works inside a folder named build", saw)
+            withExtendedLifetime(w) {}
+            var done: (Bool, String)?
+            TestRunner.run(.init(command: "sleep 30", label: "hang"), in: proj, timeout: 1) { done = ($0, $1) }
+            RunLoop.main.run(until: Date().addingTimeInterval(3))
+            check("a hung test run is stopped", done?.0 == false && done?.1.contains("seemed stuck") == true)
+            try? fm.removeItem(at: proj.deletingLastPathComponent().deletingLastPathComponent())
+        }
         // stability fixes
         check("a 0 Hz mic format is refused (installTap would crash)", !AudioFormatCheck.usable(AVAudioFormat(standardFormatWithSampleRate: 0, channels: 1) ?? AVAudioFormat())
               && AudioFormatCheck.usable(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!))

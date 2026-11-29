@@ -28,7 +28,8 @@ final class SetupCheck: ObservableObject {
 
     func refresh() {
         checking = true
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
+            guard let self else { return }
             let claude = ClaudeRunner.claudePath
             let signedIn = await Task.detached { Self.claudeSignedIn() }.value
             let gh = await Task.detached { Self.githubReady() }.value

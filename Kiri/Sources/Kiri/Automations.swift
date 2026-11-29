@@ -117,7 +117,7 @@ extension PetState {
         guard !list.isEmpty else { return }
         let now = Date()
         for i in list.indices where list[i].isDue(at: now) {
-            guard !busy, !testing else { return }        // try again next minute
+            guard !busy, !testing, !VoiceInput.shared.listening, !Voice.shared.isSpeaking else { return }   // not mid-dictation: try again next minute
             list[i].lastRun = now
             Automations.all = list
             let cmd = list[i].command

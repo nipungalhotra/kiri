@@ -171,6 +171,8 @@ struct ChipButton: View {
 struct ChatView: View {
     @ObservedObject var state: PetState
     @State private var draft = ""
+    /// True while the text box holds what you're saying (so it's cleared after; your own typing never is).
+    @State private var draftFromVoice = false
     @ObservedObject private var voice = VoiceInput.shared
     @FocusState private var focused: Bool
 
@@ -315,8 +317,11 @@ struct ChatView: View {
                 .focusEffectDisabled()
                 .padding(.vertical, 6)
                 .onSubmit(send)
-                .onChange(of: voice.transcript) { _, words in if voice.listening { draft = words } }
-                .onChange(of: voice.listening) { _, on in if !on { draft = "" } }
+                .onChange(of: voice.transcript) { _, words in
+                    if voice.listening, draft.isEmpty || draftFromVoice, !words.isEmpty { draft = words; draftFromVoice = true }
+                }
+                .onChange(of: voice.listening) { _, on in if !on, draftFromVoice { draft = ""; draftFromVoice = false } }
+                .onChange(of: draft) { _, d in if d.isEmpty { draftFromVoice = false } }
                 // Enter sends (also after Wispr Flow dictation); Shift+Enter adds a new line.
                 .onKeyPress(.return, phases: .down) { press in
                     if press.modifiers.contains(.shift) { return .ignored }
