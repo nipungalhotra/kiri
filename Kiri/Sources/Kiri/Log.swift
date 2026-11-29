@@ -32,6 +32,12 @@ enum Log {
             #"gh[pousr]_[A-Za-z0-9]{20,}"#,                               // GitHub tokens
             #"AKIA[0-9A-Z]{16}"#,                                         // AWS access keys
             #"(?i)bearer\s+[A-Za-z0-9._\-]{12,}"#,
+            #"xox[abprs]-[A-Za-z0-9\-]{10,}"#,                            // Slack tokens
+            #"AIza[0-9A-Za-z_\-]{30,}"#,                                  // Google API keys
+            #"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{5,}"#,   // JWTs
+            #"(?i)(?<=://)[^/\s:@]+:[^@\s/]+(?=@)"#,                        // user:password@ in URLs
+            #"(?i)(?<=\s-p)\S+"#,                                          // mysql -pSECRET
+            #"(?i)(?<=--password[= ])\S+"#,
             #"(?i)((?:api[_-]?key|token|secret|password|passwd|pwd)\s*[=:]\s*)\S+"#,
         ]
         for p in patterns {

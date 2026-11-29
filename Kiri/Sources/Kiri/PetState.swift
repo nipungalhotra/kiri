@@ -674,7 +674,7 @@ final class PetState: ObservableObject {
         Log.write("send pressed busy=\(busy) project=\(projectURL?.path ?? "nil")")
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        if display == nil { scriptRounds = 0 }
+        if display == nil { scriptRounds = 0; lastUserRequest = text }
         // background jobs and automations can be set up even while Kiri is busy
         if display == nil, let job = Self.backgroundTask(in: text) {
             messages.append(ChatMessage(role: .user, text: text))
@@ -859,7 +859,7 @@ final class PetState: ObservableObject {
 
     /// Runs Claude's Mac actions. Returns what look-up scripts found, for Claude to answer with.
     private func runActions(_ actions: [MacAction]) async -> [String] {
-        let userSaid = messages.last { $0.role == .user }?.text ?? ""
+        let userSaid = lastUserRequest      // your own words, not "📋 Mac results" or a button's label
         var reports: [String] = []
         for a in actions {
             if a.kind == "mac_script" {
@@ -882,6 +882,9 @@ final class PetState: ObservableObject {
         if !actions.isEmpty { feel(.happy, for: 2) }
         return reports
     }
+
+    /// The last thing you typed or said yourself (what app/link approvals compare against).
+    private var lastUserRequest = ""
 
     /// How many times in a row Kiri has sent script results back to Claude (stops loops).
     private var scriptRounds = 0
@@ -921,7 +924,7 @@ final class PetState: ObservableObject {
             say(hint, for: 8)
             return nil
         }
-        if report || !ok { return "\(does): " + (ok ? (out.isEmpty ? "(it printed nothing)" : out) : "FAILED: \(out)") }
+        if report || !ok { return "\(does): " + Log.redact(ok ? (out.isEmpty ? "(it printed nothing)" : out) : "FAILED: \(out)") }
         note("🦉 ✅ \(does)" + (out.isEmpty || out.count > 300 ? "" : "\n\(out)"))
         say("✅ \(does)", for: 4)
         if speakReplies, !quiet { Voice.shared.speak("Done.") }

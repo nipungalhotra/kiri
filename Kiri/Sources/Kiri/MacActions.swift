@@ -50,16 +50,24 @@ enum MacActions {
     /// Returns the question to ask, or nil when the action can run straight away.
     static func approvalQuestion(for a: MacAction, userSaid: String) -> (title: String, detail: String, allow: String)? {
         let said = userSaid.lowercased()
+        // Only skip the question when you asked to open it: an "open" word plus the app or site as a whole word.
+        // ("why did my terminal freeze?" doesn't open Terminal; "fix index.com" doesn't open x.com.)
+        let askedToOpen = said.range(of: #"\b(open|launch|start|run|go to|show me|switch to|bring up|visit|take me to|load|pull up)\b"#,
+                                     options: .regularExpression) != nil
+        func named(_ word: String) -> Bool {
+            !word.isEmpty && said.range(of: #"(?<![a-z0-9.\-])"# + NSRegularExpression.escapedPattern(for: word) + #"(?![a-z0-9\-]|\.[a-z])"#,
+                                         options: .regularExpression) != nil
+        }
         switch a.kind {
         case "open_app":
             let name = (a.args["name"] as? String ?? "").replacingOccurrences(of: ".app", with: "")
-            if !name.isEmpty, said.contains(name.lowercased()) { return nil }
+            if askedToOpen, named(name.lowercased()) { return nil }
             return ("Open \(name)?", "Kiri wants to open the app “\(name)”. You didn't mention it, so it's asking first.", "Open")
         case "open_url":
             let s = a.args["url"] as? String ?? ""
             let host = (URL(string: s)?.host ?? "").lowercased()
             let bare = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
-            if !bare.isEmpty, said.contains(bare) { return nil }
+            if askedToOpen, named(bare) || named(host) { return nil }
             return ("Open this link?", "Kiri wants to open:\n\n\(s.prefix(300))\n\nOnly allow it if you trust this site.", "Open Link")
         default:
             return nil   // reminders are harmless, focus is reversible, organize asks on its own

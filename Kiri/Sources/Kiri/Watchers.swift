@@ -67,6 +67,10 @@ final class TerminalWatcher {
     kiri_preexec() { KIRI_LAST_CMD="$1"; }
     kiri_precmd() {
       local kiri_status=$?
+      # commands that look like they hold a password or token are never written down
+      case "${KIRI_LAST_CMD:l}" in
+        *token*|*secret*|*password*|*passwd*|*api_key*|*apikey*|*api-key*|*bearer*|*authorization*|*credential*|*private_key*) KIRI_LAST_CMD="" ;;
+      esac
       if [[ -n "$KIRI_LAST_CMD" && $kiri_status -ne 0 && $kiri_status -ne 130 ]]; then
         printf '%s\\t%s\\t%s\\n' "$kiri_status" "$PWD" "${KIRI_LAST_CMD//$'\\n'/ }" >> "$HOME/Library/Application Support/Kiri/terminal-events.log"
       fi
@@ -102,6 +106,10 @@ final class TerminalWatcher {
         self.onFailure = onFailure
         let fm = FileManager.default
         if !fm.fileExists(atPath: Self.eventsFile.path) { fm.createFile(atPath: Self.eventsFile.path, contents: nil) }
+        // keep an installed hook up to date (it now skips commands that look like they hold secrets)
+        if Self.isInstalled, (try? String(contentsOf: Self.hookFile, encoding: .utf8)) != Self.hookScript {
+            try? Self.hookScript.write(to: Self.hookFile, atomically: true, encoding: .utf8)
+        }
         // Failed commands are private: don't keep old ones around, only watch for new ones.
         if let h = try? FileHandle(forWritingTo: Self.eventsFile) { try? h.truncate(atOffset: 0); try? h.close() }
         try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.eventsFile.path)
@@ -126,7 +134,7 @@ final class TerminalWatcher {
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
             let f = line.split(separator: "\t", maxSplits: 2).map(String.init)
             guard f.count == 3, let code = Int(f[0]) else { continue }
-            onFailure(Failure(code: code, dir: f[1], command: f[2]))
+            onFailure(Failure(code: code, dir: f[1], command: Log.redact(f[2])))   // masked before Hoot shows it or sends it to Claude
         }
     }
 
