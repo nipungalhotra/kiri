@@ -27,6 +27,18 @@ It runs your tests, gets sad when they fail, fixes the bug with Claude, and cele
 - **Expressive:** live eyes follow your mouse and react to moods, a quick “oh!” when surprised, and a beak that talks while Kiri speaks.
 - **Light on your Mac:** 8–24 fps, GPU-drawn, and it pauses when hidden.
 
+### New in 1.7 beta (Hoot runs your Mac)
+
+- **Instant Mac controls:** *"turn on dark mode"*, *"lock my screen"*, *"turn off Wi-Fi"*, *"quit Safari"*, *"empty the trash"* (asks first), *"put my Mac to sleep"*.
+- **Almost anything else, with your OK:** ask for things like *"close all my Safari tabs except this one"*, *"zip my Desktop screenshots"* or *"draft an email to Ravi"*. Claude writes a short script, and Kiri checks it itself:
+  - simple look-ups (battery, disk space, Wi-Fi name) run straight away;
+  - anything that changes your Mac shows you the exact script and waits for **Run**, and sending a message gets its own **Send** button;
+  - admin rights, passwords, keys, disk erasing and running downloaded code are never allowed.
+- **Fewer false wakes:** "Hey there", "Hi guys" and other assistants' names no longer wake Hoot.
+- **Steadier:** no crash when a mic or Bluetooth headset switches modes, Hoot and the notch no longer get stuck happy, and hung test runs stop after 10 minutes (or when you press Stop).
+- **Safer links and apps:** Kiri opens an app or site without asking only when you asked to open it.
+- **Smaller fixes:** Python tests use your project's virtualenv, the terminal watcher skips commands that look like they hold passwords, and the notch works when you start Kiri on an external monitor.
+
 ### New in 1.6 beta (Hoot hears its name)
 
 - **"Hey Hoot" is heard much more reliably**: Kiri teaches the Mac's on-device speech recognizer the word "Hoot" with a small custom language model, built once on your Mac. Nothing leaves your Mac.
@@ -79,7 +91,7 @@ It runs your tests, gets sad when they fail, fixes the bug with Claude, and cele
 | <img src="docs/kiri-notch.png" width="420"> | <img src="docs/kiri-owl.png" width="420"> |
 
 ## Install
-1. Download **`Kiri-1.6.dmg`** from Releases, open it, and drag **Kiri** into **Applications**.
+1. Download **`Kiri-1.7.dmg`** from Releases, open it, and drag **Kiri** into **Applications**.
 2. First launch: **right-click Kiri → Open → Open** (it isn't notarized yet).
 3. One-time Claude setup in Terminal:
    ```bash
@@ -115,7 +127,7 @@ See **[DEMO.md](DEMO.md)** for a shot-by-shot 30-second demo video script.
 ./make-app.sh          # universal Kiri.app (Apple Silicon + Intel)
 ./make-app.sh --fast   # quicker, this Mac only
 ./make-app.sh --install  # build and move into /Applications (do this for Screen Recording)
-./make-dmg.sh          # dist/Kiri-1.6.dmg installer
+./make-dmg.sh          # dist/Kiri-1.7.dmg installer
 ```
 Needs Xcode command line tools (Swift 5.9+).
 
